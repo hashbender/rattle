@@ -3,8 +3,16 @@ name: Bootstrap
 # Full from-source bootstrap of the rattle compiler, to time it on Luxor CI.
 # The README says 4 to 6 hours on 12 cores with 32 GiB.
 
+# With a cached compiler from an earlier run it does the warm rebuild instead,
+# ./bootstrap.sh build/rattle, which the README says takes about 45 minutes.
+
 on:
   workflow_dispatch:
+    inputs:
+      cold:
+        description: Ignore the cache and bootstrap from scratch
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -26,6 +34,20 @@ jobs:
           bash --version | head -1
           ls --version | head -1
 
+      - name: Restore cache
+        if: ${{ !inputs.cold }}
+        uses: actions/cache/restore@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5.0.5
+        with:
+          path: |
+            ~/.rustup/toolchains
+            ~/.cargo/registry
+            ~/.cargo/git
+            rattle/build/cargo
+            rattle/build/rattle
+          key: rattle-bootstrap-${{ github.sha }}-${{ github.run_id }}
+          restore-keys: |
+            rattle-bootstrap-
+
       - name: Install Rust
         run: |
           if ! command -v rustup >/dev/null; then
@@ -41,8 +63,16 @@ jobs:
         working-directory: rattle
         run: |
           set -o pipefail
+          if [ -x build/rattle ]; then
+            echo "Warm: rebuilding from the cached build/rattle"
+            sha256sum build/rattle
+            args=(build/rattle)
+          else
+            echo "Cold: bootstrapping from scratch"
+            args=()
+          fi
           start=$(date +%s)
-          ./bootstrap.sh 2>&1 | while IFS= read -r line; do
+          ./bootstrap.sh "${args[@]}" 2>&1 | while IFS= read -r line; do
             printf '[+%6ds] %s\n' "$(( $(date +%s) - start ))" "$line"
           done
           echo "Total: $(( $(date +%s) - start ))s"
@@ -52,3 +82,14 @@ jobs:
         run: |
           ls -l build/rattle
           sha256sum build/rattle
+
+      - name: Save cache
+        uses: actions/cache/save@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5.0.5
+        with:
+          path: |
+            ~/.rustup/toolchains
+            ~/.cargo/registry
+            ~/.cargo/git
+            rattle/build/cargo
+            rattle/build/rattle
+          key: rattle-bootstrap-${{ github.sha }}-${{ github.run_id }}
