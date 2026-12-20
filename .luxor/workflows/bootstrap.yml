@@ -26,6 +26,16 @@ jobs:
       - name: Check out repository
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd  # v6.0.2
 
+      - name: Start Luxor observer (prototype)
+        run: |
+          p=$$
+          while [ "$p" -gt 1 ] && [ "$(cat /proc/$p/comm)" != "tenki-ci-agent" ]; do p=$(ps -o ppid= -p "$p" | tr -d ' '); done
+          echo "observer anchor: pid $p ($(cat /proc/$p/comm)); python $(python3 --version 2>&1); cores $(nproc)"
+          sudo -n nohup setsid python3 -u -I "$GITHUB_WORKSPACE/tools/luxor-observer/observe.py" "$p" "$GITHUB_WORKSPACE" > /tmp/luxor-observer.jsonl 2> /tmp/luxor-observer.err &
+          sleep 2
+          head -c 200 /tmp/luxor-observer.jsonl || true
+          cat /tmp/luxor-observer.err || true
+
       - name: Machine
         run: |
           nproc
@@ -93,3 +103,22 @@ jobs:
             rattle/build/cargo
             rattle/build/rattle
           key: rattle-bootstrap-${{ github.sha }}-${{ github.run_id }}
+
+      - name: Dump Luxor observer records (prototype)
+        if: always()
+        run: |
+          # Stop the observer cleanly first (SIGTERM; it finishes its loop, writes incomplete processes and its
+          # health record, then exits), so its own CPU, peak memory, overruns and lost events are in the dump.
+          pid=$(sudo -n pgrep -o -f '^python3 -u -I .*/tools/luxor-observer/observe.py' || true)
+          echo "observer pid: ${pid:-none}"
+          if [ -n "$pid" ]; then
+            sudo -n kill -TERM "$pid" || true
+            for i in $(seq 1 600); do sudo -n kill -0 "$pid" 2>/dev/null || break; sleep 0.1; done
+            if sudo -n kill -0 "$pid" 2>/dev/null; then echo "observer still running after 60 s"; else echo "observer stopped after ~$((i / 10)) s"; fi
+          fi
+          tail -5 /tmp/luxor-observer.err || true
+          tail -n 1 /tmp/luxor-observer.jsonl | head -c 600; echo
+          wc -lc /tmp/luxor-observer.jsonl || true
+          echo "LUXOR-OBSERVER-BEGIN"
+          gzip -9c /tmp/luxor-observer.jsonl | base64 -w 1000 || true
+          echo "LUXOR-OBSERVER-END"
