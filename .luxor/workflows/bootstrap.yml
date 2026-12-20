@@ -13,6 +13,10 @@ on:
         description: Ignore the cache and bootstrap from scratch
         type: boolean
         default: false
+      jobs:
+        description: Parallel antt jobs in stage 1 (empty keeps the script's memory-based default)
+        type: string
+        default: ""
 
 permissions:
   contents: read
@@ -36,6 +40,13 @@ jobs:
           head -c 200 /tmp/luxor-observer.jsonl || true
           cat /tmp/luxor-observer.err || true
 
+      - name: Set source times to the commit's
+        # A fresh checkout makes every file new, so Cargo would rebuild everything it restored.
+        run: |
+          t=$(git log -1 --format=%ct)
+          git ls-files -z | xargs -0 touch -h -d "@$t"
+          git submodule status 2>/dev/null | head -1 || true
+
       - name: Machine
         run: |
           nproc
@@ -54,8 +65,9 @@ jobs:
             ~/.cargo/git
             rattle/build/cargo
             rattle/build/rattle
-          key: rattle-bootstrap-${{ github.sha }}-${{ github.run_id }}
+          key: rattle-warm-${{ github.sha }}-${{ github.run_id }}
           restore-keys: |
+            rattle-warm-
             rattle-bootstrap-
 
       - name: Install Rust
@@ -70,16 +82,22 @@ jobs:
         run: rustup target add x86_64-unknown-linux-musl
 
       - name: Bootstrap
+        id: bootstrap
         working-directory: rattle
+        env:
+          JOBS_INPUT: ${{ inputs.jobs }}
         run: |
           set -o pipefail
+          if [ -n "$JOBS_INPUT" ]; then export JOBS=$JOBS_INPUT; echo "JOBS=$JOBS"; fi
           if [ -x build/rattle ]; then
             echo "Warm: rebuilding from the cached build/rattle"
             sha256sum build/rattle
             args=(build/rattle)
+            echo "mode=warm" >> "$GITHUB_OUTPUT"
           else
             echo "Cold: bootstrapping from scratch"
             args=()
+            echo "mode=cold" >> "$GITHUB_OUTPUT"
           fi
           start=$(date +%s)
           ./bootstrap.sh "${args[@]}" 2>&1 | while IFS= read -r line; do
@@ -102,7 +120,7 @@ jobs:
             ~/.cargo/git
             rattle/build/cargo
             rattle/build/rattle
-          key: rattle-bootstrap-${{ github.sha }}-${{ github.run_id }}
+          key: rattle-${{ steps.bootstrap.outputs.mode }}-${{ github.sha }}-${{ github.run_id }}
 
       - name: Dump Luxor observer records (prototype)
         if: always()

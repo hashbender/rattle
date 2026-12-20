@@ -53,7 +53,7 @@ require_same_crates() {
 # build_antt OPTION... Cargo runs in antt's folder, which chooses the toolchain.
 # Its copy of antt's lock file changes only in the allocator.
 build_antt() {
-  install -D -m 644 ../antt/Cargo.lock build/cargo/antt/Cargo.lock
+  install -C -D -m 644 ../antt/Cargo.lock build/cargo/antt/Cargo.lock
   env -C ../antt cargo build --release --package antt --target $musl "$@" \
     --config "resolver.lockfile-path='$PWD/build/cargo/antt/Cargo.lock'" \
     --config "patch.crates-io.mimalloc.path='$PWD/bootstrap/image/for-antt'"
@@ -213,7 +213,7 @@ optimize_crate() {
 # So this links antt into one. The lock file gives it the same versions of crates as antt has.
 lay_out_image() {
   mkdir -p $workspace
-  install -m 644 bootstrap/image/{Cargo.toml,*.rs} ../antt/Cargo.lock $workspace
+  install -C -m 644 bootstrap/image/{Cargo.toml,*.rs} ../antt/Cargo.lock $workspace
   ln -sfn ../../../../antt $workspace/antt
   ln -sfn ../../../compiler/antt-facade $workspace/facade
 }
@@ -223,7 +223,11 @@ lay_out_image() {
 build_image() {
   lay_out_image
   require_plain_files build/stage2/{antt.shims,rattle.imports}
-  cp build/stage2/{antt.shims,rattle.imports} $workspace
+  # Copied only when changed, so that Cargo can reuse an image built from the same inputs.
+  local file
+  for file in antt.shims rattle.imports; do
+    cmp -s build/stage2/$file $workspace/$file || cp build/stage2/$file $workspace
+  done
   env -i -C ../antt PATH="$PATH" HOME="$HOME" ${CARGO_HOME:+"CARGO_HOME=$CARGO_HOME"} ${RUSTUP_HOME:+"RUSTUP_HOME=$RUSTUP_HOME"} \
     RUSTFLAGS="$RUSTFLAGS" RUSTC_WRAPPER="$RUSTC_WRAPPER" \
     cargo rustc --release --offline --target $musl --target-dir "$CARGO_TARGET_DIR" \
