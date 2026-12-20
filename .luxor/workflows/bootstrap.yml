@@ -13,10 +13,6 @@ on:
         description: Ignore the cache and bootstrap from scratch
         type: boolean
         default: false
-      runner:
-        description: Runner size
-        type: string
-        default: luxor-ubuntu-large-plus-16c-32g
       jobs:
         description: Parallel antt jobs in stage 1 (empty keeps the script's memory-based default)
         type: string
@@ -28,7 +24,7 @@ permissions:
 jobs:
   bootstrap:
     name: Bootstrap compiler
-    runs-on: ${{ inputs.runner || 'luxor-ubuntu-large-plus-16c-32g' }}
+    runs-on: luxor-ubuntu-large-plus-16c-32g
     timeout-minutes: 600
     steps:
       - name: Check out repository
