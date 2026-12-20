@@ -1,0 +1,143 @@
+name: Bootstrap 64c
+
+# Full from-source bootstrap of the rattle compiler, to time it on Luxor CI.
+# The README says 4 to 6 hours on 12 cores with 32 GiB.
+
+# With a cached compiler from an earlier run it does the warm rebuild instead,
+# ./bootstrap.sh build/rattle, which the README says takes about 45 minutes.
+
+on:
+  workflow_dispatch:
+    inputs:
+      cold:
+        description: Ignore the cache and bootstrap from scratch
+        type: boolean
+        default: false
+      jobs:
+        description: Parallel antt jobs in stage 1 (empty keeps the script's memory-based default)
+        type: string
+        default: ""
+
+permissions:
+  contents: read
+
+jobs:
+  bootstrap:
+    name: Bootstrap compiler
+    runs-on: tenki-standard-xlarge-plus-64c-256g
+    timeout-minutes: 600
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd  # v6.0.2
+
+      - name: Start Luxor observer (prototype)
+        run: |
+          p=$$
+          while [ "$p" -gt 1 ] && [ "$(cat /proc/$p/comm)" != "tenki-ci-agent" ]; do p=$(ps -o ppid= -p "$p" | tr -d ' '); done
+          echo "observer anchor: pid $p ($(cat /proc/$p/comm)); python $(python3 --version 2>&1); cores $(nproc)"
+          sudo -n nohup setsid python3 -u -I "$GITHUB_WORKSPACE/tools/luxor-observer/observe.py" "$p" "$GITHUB_WORKSPACE" > /tmp/luxor-observer.jsonl 2> /tmp/luxor-observer.err &
+          sleep 2
+          head -c 200 /tmp/luxor-observer.jsonl || true
+          cat /tmp/luxor-observer.err || true
+
+      - name: Set source times to the commit's
+        # A fresh checkout makes every file new, so Cargo would rebuild everything it restored.
+        run: |
+          t=$(git log -1 --format=%ct)
+          git ls-files -z | xargs -0 touch -h -d "@$t"
+          # Directories too: a build script that watches a folder (antt-elab's src/ and prelude/) reruns when its time changes.
+          find . -path ./.git -prune -o -type d -print0 | xargs -0 touch -h -d "@$t"
+
+      - name: Machine
+        run: |
+          nproc
+          free -g
+          df -h .
+          bash --version | head -1
+          ls --version | head -1
+
+      - name: Restore cache
+        if: ${{ !inputs.cold }}
+        uses: actions/cache/restore@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5.0.5
+        with:
+          path: |
+            ~/.rustup/toolchains
+            ~/.cargo/registry
+            ~/.cargo/git
+            rattle/build/cargo
+            rattle/build/rattle
+          key: rattle-warm-${{ github.sha }}-${{ github.run_id }}
+          restore-keys: |
+            rattle-warm-
+            rattle-bootstrap-
+
+      - name: Install Rust
+        run: |
+          if ! command -v rustup >/dev/null; then
+            curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --default-toolchain none --profile minimal
+            echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+          fi
+
+      - name: Add musl target
+        working-directory: antt
+        run: rustup target add x86_64-unknown-linux-musl
+
+      - name: Bootstrap
+        id: bootstrap
+        working-directory: rattle
+        env:
+          JOBS_INPUT: ${{ inputs.jobs }}
+        run: |
+          set -o pipefail
+          if [ -n "$JOBS_INPUT" ]; then export JOBS=$JOBS_INPUT; echo "JOBS=$JOBS"; fi
+          if [ -x build/rattle ]; then
+            echo "Warm: rebuilding from the cached build/rattle"
+            sha256sum build/rattle
+            args=(build/rattle)
+            echo "mode=warm" >> "$GITHUB_OUTPUT"
+          else
+            echo "Cold: bootstrapping from scratch"
+            args=()
+            echo "mode=cold" >> "$GITHUB_OUTPUT"
+          fi
+          start=$(date +%s)
+          ./bootstrap.sh "${args[@]}" 2>&1 | while IFS= read -r line; do
+            printf '[+%6ds] %s\n' "$(( $(date +%s) - start ))" "$line"
+          done
+          echo "Total: $(( $(date +%s) - start ))s"
+
+      - name: Result
+        working-directory: rattle
+        run: |
+          ls -l build/rattle
+          sha256sum build/rattle
+
+      - name: Save cache
+        uses: actions/cache/save@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5.0.5
+        with:
+          path: |
+            ~/.rustup/toolchains
+            ~/.cargo/registry
+            ~/.cargo/git
+            rattle/build/cargo
+            rattle/build/rattle
+          key: rattle-${{ steps.bootstrap.outputs.mode }}-${{ github.sha }}-${{ github.run_id }}
+
+      - name: Dump Luxor observer records (prototype)
+        if: always()
+        run: |
+          # Stop the observer cleanly first (SIGTERM; it finishes its loop, writes incomplete processes and its
+          # health record, then exits), so its own CPU, peak memory, overruns and lost events are in the dump.
+          pid=$(sudo -n pgrep -o -f '^python3 -u -I .*/tools/luxor-observer/observe.py' || true)
+          echo "observer pid: ${pid:-none}"
+          if [ -n "$pid" ]; then
+            sudo -n kill -TERM "$pid" || true
+            for i in $(seq 1 600); do sudo -n kill -0 "$pid" 2>/dev/null || break; sleep 0.1; done
+            if sudo -n kill -0 "$pid" 2>/dev/null; then echo "observer still running after 60 s"; else echo "observer stopped after ~$((i / 10)) s"; fi
+          fi
+          tail -5 /tmp/luxor-observer.err || true
+          tail -n 1 /tmp/luxor-observer.jsonl | head -c 600; echo
+          wc -lc /tmp/luxor-observer.jsonl || true
+          echo "LUXOR-OBSERVER-BEGIN"
+          gzip -9c /tmp/luxor-observer.jsonl | base64 -w 1000 || true
+          echo "LUXOR-OBSERVER-END"
