@@ -1,0 +1,54 @@
+name: Bootstrap
+
+# Full from-source bootstrap of the rattle compiler, to time it on Luxor CI.
+# The README says 4 to 6 hours on 12 cores with 32 GiB.
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  bootstrap:
+    name: Bootstrap compiler
+    runs-on: luxor-ubuntu-large-plus-16c-32g
+    timeout-minutes: 600
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd  # v6.0.2
+
+      - name: Machine
+        run: |
+          nproc
+          free -g
+          df -h .
+          bash --version | head -1
+          ls --version | head -1
+
+      - name: Install Rust
+        run: |
+          if ! command -v rustup >/dev/null; then
+            curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --default-toolchain none --profile minimal
+            echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+          fi
+
+      - name: Add musl target
+        working-directory: antt
+        run: rustup target add x86_64-unknown-linux-musl
+
+      - name: Bootstrap
+        working-directory: rattle
+        run: |
+          set -o pipefail
+          start=$(date +%s)
+          ./bootstrap.sh 2>&1 | while IFS= read -r line; do
+            printf '[+%6ds] %s\n' "$(( $(date +%s) - start ))" "$line"
+          done
+          echo "Total: $(( $(date +%s) - start ))s"
+
+      - name: Result
+        working-directory: rattle
+        run: |
+          ls -l build/rattle
+          sha256sum build/rattle
