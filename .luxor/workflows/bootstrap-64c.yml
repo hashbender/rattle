@@ -29,6 +29,8 @@ jobs:
     steps:
       - name: Check out repository
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd  # v6.0.2
+        with:
+          fetch-depth: 0  # every file's last commit, for its time
 
       - name: Start Luxor observer (prototype)
         run: |
@@ -40,13 +42,22 @@ jobs:
           head -c 200 /tmp/luxor-observer.jsonl || true
           cat /tmp/luxor-observer.err || true
 
-      - name: Set source times to the commit's
-        # A fresh checkout makes every file new, so Cargo would rebuild everything it restored.
+      - name: Set source times to their last commits
+        # A fresh checkout makes every file new, so Cargo would rebuild everything it restored. Each file gets the time
+        # of the last commit that changed it, so unchanged files stay older than the cached build. Folders get a fixed
+        # old time: antt-elab's build script watches its src/ and prelude/ folders.
         run: |
-          t=$(git log -1 --format=%ct)
-          git ls-files -z | xargs -0 touch -h -d "@$t"
-          # Directories too: a build script that watches a folder (antt-elab's src/ and prelude/) reruns when its time changes.
-          find . -path ./.git -prune -o -type d -print0 | xargs -0 touch -h -d "@$t"
+          git log --format='@%ct' --name-only -z HEAD | python3 -I -c '
+          import os, sys
+          seen, when = set(), None
+          for item in sys.stdin.buffer.read().split(b"\0"):
+              for line in item.split(b"\n"):
+                  if line.startswith(b"@"): when = int(line[1:]); continue
+                  if line and line not in seen and os.path.lexists(line):
+                      seen.add(line); os.utime(line, (when, when), follow_symlinks=False)
+          print(len(seen), "files")
+          '
+          find . -path ./.git -prune -o -type d -print0 | xargs -0 touch -h -d @946684800
 
       - name: Machine
         run: |
