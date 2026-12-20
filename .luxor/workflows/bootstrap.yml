@@ -45,7 +45,10 @@ jobs:
         run: |
           t=$(git log -1 --format=%ct)
           git ls-files -z | xargs -0 touch -h -d "@$t"
-          git submodule status 2>/dev/null | head -1 || true
+          # Directories too: a build script that watches a folder (antt-elab's src/ and prelude/) reruns when its time changes.
+          git ls-files | sed -n 's|/[^/]*$||p' | sort -u | while read -r d; do
+            while [ -n "$d" ] && [ "$d" != . ]; do echo "$d"; d=$(dirname "$d"); done
+          done | sort -u | tr '\n' '\0' | xargs -0 touch -h -d "@$t"
 
       - name: Machine
         run: |
